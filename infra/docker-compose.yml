@@ -1,0 +1,141 @@
+# Signet — local stack.
+#
+#   docker compose --env-file .env -f infra/docker-compose.yml up -d mongodb redis
+#   docker compose --env-file .env -f infra/docker-compose.yml up -d --build
+#
+# All host ports bind to 127.0.0.1 only. MongoDB and Redis run without
+# authentication in this local stack; see docs/adr/0001-architecture.md.
+
+name: signet
+
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+    image: signet/web:local
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      HOSTNAME: 0.0.0.0
+      PORT: "3000"
+      ORCHESTRATOR_URL: http://orchestrator:8000
+      NEXT_PUBLIC_ORCHESTRATOR_URL: http://127.0.0.1:${ORCHESTRATOR_PORT:-8000}
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    depends_on:
+      orchestrator:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - platform
+
+  orchestrator:
+    build:
+      context: ..
+      dockerfile: services/orchestrator/Dockerfile
+    image: signet/orchestrator:local
+    restart: unless-stopped
+    environment:
+      # Replay is the default: deterministic recorded responses, no
+      # provider key, no external calls. Live mode is an explicit
+      # opt-in via .env and requires OPENAI_API_KEY.
+      LLM_MODE: ${LLM_MODE:-replay}
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-4-5}
+      LOCAL_LLM_BASE_URL: ${LOCAL_LLM_BASE_URL:-http://host.docker.internal:11434/v1}
+      LOCAL_LLM_MODEL: ${LOCAL_LLM_MODEL:-llama3.1}
+      LOCAL_LLM_API_KEY: ${LOCAL_LLM_API_KEY:-}
+      APPROVAL_SIGNING_SECRET: ${APPROVAL_SIGNING_SECRET:-dev-only-approval-signing-secret-change-me}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-dev-only-auth-jwt-secret-change-me}
+      AUTH_ALLOW_DEV_TOKENS: ${AUTH_ALLOW_DEV_TOKENS:-true}
+      TOKEN_SPEND_CAP_PER_RUN: ${TOKEN_SPEND_CAP_PER_RUN:-0}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://127.0.0.1:3000,http://localhost:3000}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      MONGODB_URI: mongodb://mongodb:27017/${MONGODB_DB:-signet}
+      MONGODB_DB: ${MONGODB_DB:-signet}
+      REDIS_URL: redis://redis:6379/0
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${ORCHESTRATOR_PORT:-8000}:8000"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).status == 200 else 1)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - platform
+
+  mongodb:
+    image: mongo:7.0.14
+    restart: unless-stopped
+    command: ["mongod", "--bind_ip_all"]
+    ports:
+      - "127.0.0.1:${MONGODB_PORT:-27017}:27017"
+    volumes:
+      - mongodb_data:/data/db
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - "if (!db.adminCommand({ ping: 1 }).ok) { quit(1); }"
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - platform
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    networks:
+      - platform
+
+volumes:
+  mongodb_data:
+    name: signet_mongodb_data
+  redis_data:
+    name: signet_redis_data
+
+networks:
+  platform:
+    name: signet_platform
+    driver: bridge

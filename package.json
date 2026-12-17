@@ -1,0 +1,37 @@
+{
+  "description": "Signet \u2014 Next.js web app, FastAPI orchestrator, MongoDB and Redis.",
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
+  "name": "signet",
+  "packageManager": "npm@10.9.4",
+  "private": true,
+  "scripts": {
+    "build": "npm run build --workspace=@signet/web",
+    "build:web": "npm run build --workspace=@signet/web",
+    "dev:orchestrator": "python3 -m uvicorn app.main:app --app-dir services/orchestrator --reload --host 127.0.0.1 --port 8000",
+    "dev:web": "npm run dev --workspace=@signet/web",
+    "infra:config": "docker compose --env-file .env.example -f infra/docker-compose.yml config",
+    "infra:deps": "docker compose --env-file .env.example -f infra/docker-compose.yml up -d mongodb redis",
+    "infra:down": "docker compose --env-file .env.example -f infra/docker-compose.yml down",
+    "infra:logs": "docker compose --env-file .env.example -f infra/docker-compose.yml logs -f",
+    "infra:ps": "docker compose --env-file .env.example -f infra/docker-compose.yml ps",
+    "infra:up": "docker compose --env-file .env.example -f infra/docker-compose.yml up -d --build",
+    "start:web": "npm run start --workspace=@signet/web",
+    "test:contracts": "python3 -m unittest discover -s packages/contracts -p 'test_*.py' -v && python3 scripts/check_contract_parity.py",
+    "test:orchestrator": "python3 -m unittest discover -s services/orchestrator/tests -v",
+    "typecheck": "npm run typecheck --workspace=@signet/contracts && npm run typecheck --workspace=@signet/web",
+    "typecheck:contracts": "npm run typecheck --workspace=@signet/contracts",
+    "typecheck:web": "npm run typecheck --workspace=@signet/web",
+    "db:init": "PYTHONPATH=.:services/orchestrator python3 -m app.db",
+    "lint": "npm run lint --workspace=@signet/web",
+    "test": "npm run test --workspace=@signet/web",
+    "test:web": "npm run test --workspace=@signet/web"
+  },
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/web",
+    "packages/contracts"
+  ]
+}

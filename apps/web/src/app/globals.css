@@ -1,0 +1,231 @@
+@import "tailwindcss";
+
+/*
+ * Signet design tokens.
+ * Dark obsidian surfaces, electric cyan / indigo accents, semantic
+ * status tokens. Tailwind v4 reads these CSS variables through @theme,
+ * and Watermelon UI / shadcn-style components consume the same names
+ * (--background, --foreground, --primary, --border, --ring, ...), so
+ * registry components drop into components/ui without re-theming.
+ */
+:root {
+  --background: #05070d;
+  --foreground: #e6edf7;
+  --card: rgba(13, 18, 32, 0.72);
+  --card-foreground: #e6edf7;
+  --popover: #0b101e;
+  --popover-foreground: #e6edf7;
+  --primary: #22d3ee;
+  --primary-foreground: #04222b;
+  --secondary: #131a2e;
+  --secondary-foreground: #c7d2fe;
+  --muted: #0d1322;
+  --muted-foreground: #8b98b4;
+  --accent: #6366f1;
+  --accent-foreground: #eef2ff;
+  --destructive: #f43f5e;
+  --destructive-foreground: #fff1f2;
+  --border: rgba(148, 184, 255, 0.16);
+  --input: rgba(148, 184, 255, 0.22);
+  --ring: #22d3ee;
+  --radius: 0.75rem;
+
+  /* Platform accents */
+  --obsidian-950: #05070d;
+  --obsidian-900: #090d18;
+  --obsidian-800: #0d1322;
+  --obsidian-700: #131a2e;
+  --electric-cyan: #22d3ee;
+  --electric-indigo: #6366f1;
+  --electric-violet: #a78bfa;
+
+  /* Semantic run-status tokens (match contracts RunStatus) */
+  --status-queued: #94a3b8;
+  --status-running: #818cf8;
+  --status-awaiting-approval: #f59e0b;
+  --status-done: #34d399;
+  --status-failed: #fb7185;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-obsidian-950: var(--obsidian-950);
+  --color-obsidian-900: var(--obsidian-900);
+  --color-obsidian-800: var(--obsidian-800);
+  --color-obsidian-700: var(--obsidian-700);
+  --color-electric-cyan: var(--electric-cyan);
+  --color-electric-indigo: var(--electric-indigo);
+  --color-electric-violet: var(--electric-violet);
+  --color-status-queued: var(--status-queued);
+  --color-status-running: var(--status-running);
+  --color-status-awaiting-approval: var(--status-awaiting-approval);
+  --color-status-done: var(--status-done);
+  --color-status-failed: var(--status-failed);
+  --radius-lg: var(--radius);
+  --radius-md: calc(var(--radius) - 0.25rem);
+  --radius-sm: calc(var(--radius) - 0.5rem);
+  --font-sans: ui-sans-system, system-ui, -apple-system, "Segoe UI", Roboto,
+    Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas,
+    monospace;
+}
+
+* {
+  border-color: var(--border);
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background:
+    radial-gradient(1100px 520px at 85% -10%, rgba(99, 102, 241, 0.22), transparent 60%),
+    radial-gradient(900px 480px at 8% 0%, rgba(34, 211, 238, 0.14), transparent 55%),
+    var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  line-height: 1.55;
+  min-height: 100vh;
+}
+
+::selection {
+  background: rgba(34, 211, 238, 0.35);
+}
+
+/* Glassmorphic surface: crisp border, blur, inner top highlight. */
+.glass {
+  background: linear-gradient(
+    160deg,
+    rgba(19, 26, 46, 0.82),
+    rgba(9, 13, 24, 0.78)
+  );
+  border: 1px solid var(--border);
+  box-shadow:
+    inset 0 1px 0 rgba(230, 237, 247, 0.07),
+    0 24px 60px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.glass-soft {
+  background: rgba(13, 19, 34, 0.55);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+/* Faint telemetry grid behind hero/console sections. */
+.telemetry-grid {
+  background-image:
+    linear-gradient(rgba(148, 184, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 184, 255, 0.05) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(ellipse 90% 80% at 50% 20%, black, transparent);
+}
+
+.text-glow-cyan {
+  text-shadow: 0 0 24px rgba(34, 211, 238, 0.45);
+}
+
+@keyframes ring-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.045);
+  }
+}
+
+@keyframes spin-slow {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes dash-flow {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+
+.animate-ring-pulse {
+  animation: ring-pulse 2.6s ease-in-out infinite;
+}
+
+.animate-spin-slow {
+  animation: spin-slow 26s linear infinite;
+}
+
+.connector-flow {
+  stroke-dasharray: 5 9;
+  animation: dash-flow 1.6s linear infinite;
+}
+
+/* Pure-CSS layered fallback scene (WebGL unavailable). */
+.css-scene-ring {
+  position: absolute;
+  border-radius: 9999px;
+  border: 1px solid rgba(34, 211, 238, 0.5);
+  box-shadow:
+    0 0 40px rgba(34, 211, 238, 0.18),
+    inset 0 0 40px rgba(99, 102, 241, 0.16);
+  transform: rotateX(64deg) rotateZ(-18deg);
+}
+
+.log-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(34, 211, 238, 0.4) transparent;
+}
+
+.log-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.log-scroll::-webkit-scrollbar-thumb {
+  background: rgba(34, 211, 238, 0.35);
+  border-radius: 9999px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-ring-pulse,
+  .animate-spin-slow,
+  .connector-flow {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-config
+  namespace: signet
+data:
+  LLM_MODE: "replay"
+  LLM_PROVIDER: "openai"
+  MONGODB_URI: "mongodb://mongodb:27017/signet"
+  MONGODB_DB: "signet"
+  REDIS_URL: "redis://redis:6379/0"
+  CORS_ALLOW_ORIGINS: "http://127.0.0.1:3000,http://localhost:3000"
+  AUTH_ALLOW_DEV_TOKENS: "false"
+  LOG_LEVEL: "INFO"
+---
+# Baseline only: create the real secret out-of-band before any shared
+# deployment, e.g.
+#   kubectl -n signet create secret generic platform-secrets \
+#     --from-literal=APPROVAL_SIGNING_SECRET="$(openssl rand -hex 32)" \
+#     --from-literal=AUTH_JWT_SECRET="$(openssl rand -hex 32)" \
+#     --dry-run=client -o yaml | kubectl apply -f -
+# The values below are the local dev defaults the app accepts only in
+# replay mode; live mode refuses to start with them.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: platform-secrets
+  namespace: signet
+type: Opaque
+stringData:
+  APPROVAL_SIGNING_SECRET: "dev-only-approval-signing-secret-change-me"
+  AUTH_JWT_SECRET: "dev-only-auth-jwt-secret-change-me"

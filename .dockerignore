@@ -1,0 +1,15 @@
+.git
+.env
+.env.local
+**/node_modules
+**/.next
+**/__pycache__
+**/*.py[cod]
+**/.venv
+*.zip
+.github
+**/*.egg-info
+**/*.tsbuildinfo
+infra/k8s
+infra/terraform
+docs

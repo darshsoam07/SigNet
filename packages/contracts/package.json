@@ -1,0 +1,1 @@
+{"description":"Shared TypeScript contracts for the Signet. Mirrored by schemas.py.","devDependencies":{"typescript":"5.9.3"},"exports":{".":{"default":"./schemas.ts","types":"./schemas.ts"}},"main":"./schemas.ts","name":"@signet/contracts","private":true,"scripts":{"typecheck":"tsc --noEmit -p tsconfig.json"},"type":"module","types":"./schemas.ts","version":"0.1.0"}
