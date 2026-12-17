@@ -50,6 +50,38 @@ def run_stream(run_id: str) -> str:
     return f"runs:{run_id}:stream"
 
 
+class _RedisSubscription:
+    """Active Redis pub/sub subscription with guaranteed cleanup."""
+
+    def __init__(self, pubsub: Any, channel: str) -> None:
+        self._pubsub = pubsub
+        self._channel = channel
+        self._listener = pubsub.listen()
+        self._closed = False
+
+    def __aiter__(self) -> "_RedisSubscription":
+        return self
+
+    async def __anext__(self) -> RunEvent:
+        while True:
+            message = await self._listener.__anext__()
+            if message.get("type") != "message":
+                continue
+            data = message["data"]
+            if isinstance(data, bytes):
+                data = data.decode("utf-8")
+            return RunEvent.model_validate(json.loads(data))
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            await self._pubsub.unsubscribe(self._channel)
+        finally:
+            await self._pubsub.aclose()
+
+
 class Database:
     """Owns the Motor and Redis clients and every query against them."""
 
@@ -65,16 +97,33 @@ class Database:
             settings.mongodb_uri, serverSelectionTimeoutMS=2000
         )
         self.db: AsyncIOMotorDatabase = self.mongo[settings.mongodb_db]
+        self._owns_pubsub_redis = redis_client is None
         self.redis = redis_client or redis.from_url(
             settings.redis_url,
             socket_connect_timeout=2,
             socket_timeout=5,
             decode_responses=True,
         )
+        # Dedicated client for long-lived SSE pub/sub: no read timeout,
+        # TCP keepalive + health checks keep idle approval streams alive.
+        self._pubsub_redis = (
+            redis_client
+            if redis_client is not None
+            else redis.from_url(
+                settings.redis_url,
+                socket_connect_timeout=2,
+                socket_timeout=None,
+                socket_keepalive=True,
+                health_check_interval=30,
+                decode_responses=True,
+            )
+        )
 
     async def close(self) -> None:
         self.mongo.close()
         await self.redis.aclose()
+        if self._owns_pubsub_redis:
+            await self._pubsub_redis.aclose()
 
     async def ping_mongodb(self) -> bool:
         try:
@@ -198,20 +247,19 @@ class Database:
             approximate=True,
         )
 
+    async def open_subscription(self, run_id: str) -> _RedisSubscription:
+        channel = run_channel(run_id)
+        pubsub = self._pubsub_redis.pubsub()
+        await pubsub.subscribe(channel)
+        return _RedisSubscription(pubsub, channel)
+
     async def subscribe(self, run_id: str) -> AsyncIterator[RunEvent]:
-        pubsub = self.redis.pubsub()
-        await pubsub.subscribe(run_channel(run_id))
+        subscription = await self.open_subscription(run_id)
         try:
-            async for message in pubsub.listen():
-                if message.get("type") != "message":
-                    continue
-                data = message["data"]
-                if isinstance(data, bytes):
-                    data = data.decode("utf-8")
-                yield RunEvent.model_validate(json.loads(data))
+            async for event in subscription:
+                yield event
         finally:
-            await pubsub.unsubscribe(run_channel(run_id))
-            await pubsub.aclose()
+            await subscription.aclose()
 
 
 async def init_indexes_and_seed(database: Database) -> dict[str, list[str]]:

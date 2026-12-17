@@ -34,7 +34,7 @@ from app.agents.supervisor import (
 )
 from app.auth import Role, issue_jwt, require_decider
 from app.config import LlmMode, Settings
-from app.db import Database
+from app.db import Database, init_indexes_and_seed
 from app.llm.base import LlmAdapter
 from app.llm.factory import build_llm_adapter
 from app.logging_config import configure_logging
@@ -86,6 +86,13 @@ def create_app(
             token_spend_cap_per_run=resolved.token_spend_cap_per_run,
         )
         app.state.tasks = set()
+        if database is None and store is None:
+            if await db.ping_mongodb():
+                await init_indexes_and_seed(db)
+            else:
+                logger.warning(
+                    "mongodb unreachable at startup; skipping index/seed init"
+                )
         logger.info(
             "orchestrator started",
             extra={
@@ -334,41 +341,73 @@ def create_app(
 
         async def event_stream() -> AsyncIterator[str]:
             last_seq = after_seq
-            # Catch-up from the persisted record first.
-            current = await request.app.state.store.get_run(run_id)
-            if current is None:
+
+            # Fast path: terminal runs need no live Redis subscription.
+            if run.status in (RunStatus.DONE, RunStatus.FAILED):
+                for event in run.events:
+                    if event.seq > last_seq:
+                        last_seq = event.seq
+                        yield _sse_frame(event)
                 return
-            for event in current.events:
-                if event.seq > last_seq:
+
+            # Subscribe BEFORE reading MongoDB catch-up so events emitted
+            # during catch-up are buffered rather than missed.
+            publisher = request.app.state.publisher
+            open_sub = getattr(publisher, "open_subscription", None)
+            subscription = (
+                await open_sub(run_id)
+                if callable(open_sub)
+                else publisher.subscribe(run_id)
+            )
+            next_task: asyncio.Task[RunEvent] | None = None
+
+            try:
+                current = await request.app.state.store.get_run(run_id)
+                if current is None:
+                    return
+                for event in current.events:
+                    if event.seq > last_seq:
+                        last_seq = event.seq
+                        yield _sse_frame(event)
+                        if event.type in TERMINAL_EVENT_TYPES:
+                            return
+                if current.status in (RunStatus.DONE, RunStatus.FAILED):
+                    return
+
+                iterator = subscription.__aiter__()
+                while True:
+                    if await request.is_disconnected():
+                        return
+                    if next_task is None:
+                        next_task = asyncio.create_task(iterator.__anext__())
+                    # Use asyncio.wait instead of wait_for so heartbeat
+                    # timeouts do not cancel the underlying subscription.
+                    done, _ = await asyncio.wait(
+                        {next_task}, timeout=SSE_HEARTBEAT_SECONDS
+                    )
+                    if not done:
+                        yield ": heartbeat\n\n"
+                        continue
+                    try:
+                        event = next_task.result()
+                    except StopAsyncIteration:
+                        next_task = None
+                        return
+                    next_task = None
+                    if event.seq <= last_seq:
+                        continue
                     last_seq = event.seq
                     yield _sse_frame(event)
                     if event.type in TERMINAL_EVENT_TYPES:
                         return
-            if current.status in (RunStatus.DONE, RunStatus.FAILED):
-                return
-            # awaiting_approval keeps the stream open: the approval
-            # decision arrives live on this connection.
-            # Then live events from Redis until the run settles.
-            subscription = request.app.state.publisher.subscribe(run_id)
-            iterator = subscription.__aiter__()
-            while True:
-                if await request.is_disconnected():
-                    return
-                try:
-                    event = await asyncio.wait_for(
-                        iterator.__anext__(), timeout=SSE_HEARTBEAT_SECONDS
-                    )
-                except TimeoutError:
-                    yield ": heartbeat\n\n"
-                    continue
-                except StopAsyncIteration:
-                    return
-                if event.seq <= last_seq:
-                    continue
-                last_seq = event.seq
-                yield _sse_frame(event)
-                if event.type in TERMINAL_EVENT_TYPES:
-                    return
+            finally:
+                if next_task is not None and not next_task.done():
+                    next_task.cancel()
+                    with suppress(asyncio.CancelledError, StopAsyncIteration):
+                        await next_task
+                aclose = getattr(subscription, "aclose", None)
+                if callable(aclose):
+                    await aclose()
 
         return StreamingResponse(
             event_stream(),

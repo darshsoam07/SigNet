@@ -28,10 +28,9 @@ spec:
           ports:
             - containerPort: 3000
           env:
-            # Browser-reachable orchestrator URL; set per environment
-            # (ingress host) before shared deployment.
-            - name: NEXT_PUBLIC_ORCHESTRATOR_URL
-              value: "http://127.0.0.1:8000"
+            # Server-side cluster DNS address used by /api/orchestrator proxy.
+            - name: ORCHESTRATOR_URL
+              value: "http://orchestrator:8000"
           readinessProbe:
             httpGet:
               path: /api/health

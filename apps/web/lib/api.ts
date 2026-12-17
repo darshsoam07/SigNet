@@ -11,7 +11,7 @@ import {
  */
 
 const BASE_URL = (
-  process.env.NEXT_PUBLIC_ORCHESTRATOR_URL ?? "http://127.0.0.1:8000"
+  process.env.NEXT_PUBLIC_ORCHESTRATOR_URL?.trim() || "/api/orchestrator"
 ).replace(/\/$/, "");
 
 export type RunEventType =
@@ -232,9 +232,15 @@ export function runEventsUrl(runId: string, afterSeq = 0): string {
 }
 
 export async function getReadyz(): Promise<ReadyzResponse> {
-  // /readyz returns 503 with a valid body when a dependency is down;
-  // that is information, not an exception.
-  const response = await fetch(`${BASE_URL}/readyz`);
+  // 200 (ready) and 503 (Mongo/Redis down) carry a ReadyzResponse payload.
+  // Any other status (e.g. 502 from the proxy) means the orchestrator is down.
+  const response = await fetch(`${BASE_URL}/readyz`, { cache: "no-store" });
+  if (response.status !== 200 && response.status !== 503) {
+    throw new ApiError(
+      response.status,
+      `Orchestrator unreachable (HTTP ${response.status})`,
+    );
+  }
   return (await response.json()) as ReadyzResponse;
 }
 

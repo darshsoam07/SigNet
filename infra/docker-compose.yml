@@ -20,7 +20,6 @@ services:
       HOSTNAME: 0.0.0.0
       PORT: "3000"
       ORCHESTRATOR_URL: http://orchestrator:8000
-      NEXT_PUBLIC_ORCHESTRATOR_URL: http://127.0.0.1:${ORCHESTRATOR_PORT:-8000}
     ports:
       - "127.0.0.1:${WEB_PORT:-3000}:3000"
     depends_on:
@@ -46,24 +45,25 @@ services:
     image: signet/orchestrator:local
     restart: unless-stopped
     environment:
-      # Replay is the default: deterministic recorded responses, no
-      # provider key, no external calls. Live mode is an explicit
-      # opt-in via .env and requires OPENAI_API_KEY.
       LLM_MODE: ${LLM_MODE:-replay}
       LLM_PROVIDER: ${LLM_PROVIDER:-openai}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-4-5}
-      LOCAL_LLM_BASE_URL: ${LOCAL_LLM_BASE_URL:-http://host.docker.internal:11434/v1}
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-https://api.anthropic.com}
+      LOCAL_LLM_BASE_URL: ${COMPOSE_LOCAL_LLM_BASE_URL:-http://host.docker.internal:11434/v1}
       LOCAL_LLM_MODEL: ${LOCAL_LLM_MODEL:-llama3.1}
       LOCAL_LLM_API_KEY: ${LOCAL_LLM_API_KEY:-}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
       APPROVAL_SIGNING_SECRET: ${APPROVAL_SIGNING_SECRET:-dev-only-approval-signing-secret-change-me}
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-dev-only-auth-jwt-secret-change-me}
       AUTH_ALLOW_DEV_TOKENS: ${AUTH_ALLOW_DEV_TOKENS:-true}
       TOKEN_SPEND_CAP_PER_RUN: ${TOKEN_SPEND_CAP_PER_RUN:-0}
-      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://127.0.0.1:3000,http://localhost:3000}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://127.0.0.1:${WEB_PORT:-3000},http://localhost:${WEB_PORT:-3000}}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-signet-orchestrator}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       MONGODB_URI: mongodb://mongodb:27017/${MONGODB_DB:-signet}
       MONGODB_DB: ${MONGODB_DB:-signet}

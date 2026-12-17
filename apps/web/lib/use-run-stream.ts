@@ -20,12 +20,6 @@ export interface RunStreamState {
   connection: StreamConnection;
 }
 
-/**
- * Subscribe to a run's SSE stream (GET /api/v1/runs/{id}/events).
- * The server replays persisted events first, then live Redis events;
- * duplicates are dropped by sequence number. The stream closes itself
- * on the terminal event.
- */
 interface InternalState extends RunStreamState {
   runId: string | null;
 }
@@ -47,20 +41,31 @@ export function useRunStream(runId: string | null): RunStreamState {
     const source = new EventSource(runEventsUrl(runId));
     let closed = false;
 
+    const baseForRun = (previous: InternalState): InternalState =>
+      previous.runId === runId
+        ? previous
+        : {
+            runId,
+            events: [],
+            status: "queued",
+            turn: null,
+            connection: "connecting",
+          };
+
     const onEvent = (message: MessageEvent<string>) => {
       const event = parseRunEvent(message.data);
       if (!event || seenSeq.current.has(event.seq)) return;
       seenSeq.current.add(event.seq);
-      setState((previous) => ({
-        runId,
-        events: [
-          ...(previous.runId === runId ? previous.events : []),
-          event,
-        ].sort((a, b) => a.seq - b.seq),
-        status: event.status,
-        turn: event.turn ?? (previous.runId === runId ? previous.turn : null),
-        connection: TERMINAL_EVENT_TYPES.has(event.type) ? "closed" : "open",
-      }));
+      setState((previous) => {
+        const current = baseForRun(previous);
+        return {
+          runId,
+          events: [...current.events, event].sort((a, b) => a.seq - b.seq),
+          status: event.status,
+          turn: event.turn ?? current.turn,
+          connection: TERMINAL_EVENT_TYPES.has(event.type) ? "closed" : "open",
+        };
+      });
       if (TERMINAL_EVENT_TYPES.has(event.type)) {
         closed = true;
         source.close();
@@ -71,18 +76,20 @@ export function useRunStream(runId: string | null): RunStreamState {
       source.addEventListener(type, onEvent as EventListener);
     }
     source.onopen = () =>
-      setState((previous) =>
-        previous.connection === "closed"
-          ? previous
-          : { ...previous, connection: "open" },
-      );
+      setState((previous) => {
+        const current = baseForRun(previous);
+        return current.connection === "closed"
+          ? current
+          : { ...current, connection: "open" };
+      });
     source.onerror = () => {
       if (!closed) {
-        setState((previous) =>
-          previous.connection === "closed"
-            ? previous
-            : { ...previous, connection: "error" },
-        );
+        setState((previous) => {
+          const current = baseForRun(previous);
+          return current.connection === "closed"
+            ? current
+            : { ...current, connection: "error" };
+        });
       }
     };
 
@@ -92,7 +99,6 @@ export function useRunStream(runId: string | null): RunStreamState {
     };
   }, [runId]);
 
-  // A new runId derives a fresh state without an effect round-trip.
   if (state.runId !== runId) {
     return runId
       ? { events: [], status: "queued", turn: null, connection: "connecting" }
