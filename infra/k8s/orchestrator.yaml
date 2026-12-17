@@ -17,6 +17,7 @@ spec:
         app.kubernetes.io/name: orchestrator
         app.kubernetes.io/part-of: signet
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -27,6 +28,9 @@ spec:
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000
+          env:
+            - name: TMPDIR
+              value: "/tmp"
           envFrom:
             - configMapRef:
                 name: platform-config
@@ -56,6 +60,13 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
 ---
 apiVersion: v1
 kind: Service

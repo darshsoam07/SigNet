@@ -22,8 +22,28 @@ class LlmProvider(StrEnum):
     LOCAL = "local"
 
 
+MIN_LIVE_SECRET_LENGTH = 16
+
+
 def _env(name: str, default: str = "") -> str:
-    return os.environ.get(name, default).strip()
+    value = os.environ.get(name, "").strip()
+    return value if value else default
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = _env(name, str(default))
+    try:
+        return float(raw)
+    except ValueError:
+        raise RuntimeError(f"{name} must be a number, got {raw!r}") from None
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = _env(name, str(default))
+    try:
+        return int(raw)
+    except ValueError:
+        raise RuntimeError(f"{name} must be an integer, got {raw!r}") from None
 
 
 @dataclass(frozen=True)
@@ -86,23 +106,38 @@ class Settings:
         return self.llm_provider.value
 
     def validate(self) -> None:
-        if self.llm_mode is LlmMode.LIVE:
-            if self.approval_signing_secret.startswith("dev-only-"):
-                raise RuntimeError(
-                    "LLM_MODE=live requires a real APPROVAL_SIGNING_SECRET; "
-                    "refusing to start with the dev default"
-                )
-            if self.auth_jwt_secret.startswith("dev-only-"):
-                raise RuntimeError(
-                    "LLM_MODE=live requires a real AUTH_JWT_SECRET; "
-                    "refusing to start with the dev default"
-                )
-            if self.auth_allow_dev_tokens:
-                raise RuntimeError(
-                    "AUTH_ALLOW_DEV_TOKENS must be false in live mode"
-                )
+        if self.llm_timeout_seconds <= 0:
+            raise RuntimeError("LLM_TIMEOUT_SECONDS must be greater than 0")
+        if self.token_spend_cap_per_run < 0:
+            raise RuntimeError(
+                "TOKEN_SPEND_CAP_PER_RUN must be 0 (unlimited) or positive"
+            )
         if self.llm_mode is not LlmMode.LIVE:
             return
+        if (
+            not self.approval_signing_secret
+            or self.approval_signing_secret.startswith("dev-only-")
+            or len(self.approval_signing_secret) < MIN_LIVE_SECRET_LENGTH
+        ):
+            raise RuntimeError(
+                "LLM_MODE=live requires a real APPROVAL_SIGNING_SECRET "
+                f"(at least {MIN_LIVE_SECRET_LENGTH} characters, not the dev default); "
+                "refusing to start"
+            )
+        if (
+            not self.auth_jwt_secret
+            or self.auth_jwt_secret.startswith("dev-only-")
+            or len(self.auth_jwt_secret) < MIN_LIVE_SECRET_LENGTH
+        ):
+            raise RuntimeError(
+                "LLM_MODE=live requires a real AUTH_JWT_SECRET "
+                f"(at least {MIN_LIVE_SECRET_LENGTH} characters, not the dev default); "
+                "refusing to start"
+            )
+        if self.auth_allow_dev_tokens:
+            raise RuntimeError(
+                "AUTH_ALLOW_DEV_TOKENS must be false in live mode"
+            )
         if self.llm_provider is LlmProvider.OPENAI and not self.openai_api_key:
             raise RuntimeError(
                 "LLM_MODE=live with LLM_PROVIDER=openai requires "
@@ -159,8 +194,8 @@ class Settings:
             ),
             local_llm_model=_env("LOCAL_LLM_MODEL", "llama3.1"),
             local_llm_api_key=_env("LOCAL_LLM_API_KEY"),
-            llm_timeout_seconds=float(_env("LLM_TIMEOUT_SECONDS", "60")),
-            token_spend_cap_per_run=int(_env("TOKEN_SPEND_CAP_PER_RUN", "0")),
+            llm_timeout_seconds=_env_float("LLM_TIMEOUT_SECONDS", 60.0),
+            token_spend_cap_per_run=_env_int("TOKEN_SPEND_CAP_PER_RUN", 0),
             cors_allow_origins=tuple(
                 origin.strip()
                 for origin in _env(
