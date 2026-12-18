@@ -1,542 +1,321 @@
 "use client";
 
-import type { AgentDomain, AgentTurn, RunStatus } from "@signet/contracts";
-import gsap from "gsap";
-import { Lock, RefreshCw, Terminal } from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import * as React from "react";
+import type { AgentDomain, RunStatus } from "@signet/contracts";
+import { AnimatePresence, motion } from "motion/react";
 
-import { ApprovalDrawer } from "@/components/approval/ApprovalDrawer";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { DataTable } from "@/components/ui/data-table";
-import {
-  MorphingActionButton,
-  type MorphState,
-} from "@/components/ui/morphing-action-button";
-import { StatusPicker, type StatusFilter } from "@/components/ui/status-picker";
+import type { RunEvent } from "@/lib/api";
+import type { StreamConnection } from "@/lib/use-run-stream";
+import { DOMAIN_META, STATUS_LABEL } from "@/lib/domains";
+import { OdometerCounter } from "@/components/ui/odometer-counter";
+import { HoldApproveButton } from "@/components/ui/hold-approve-button";
 import { StepIndicator } from "@/components/ui/step-indicator";
-import {
-  ApiError,
-  getRun,
-  listRuns,
-  startRun,
-  type RunEvent,
-  type RunRecord,
-} from "@/lib/api";
-import { DOMAIN_META, STATUS_LABEL, type SceneStatus } from "@/lib/domains";
-import { useRunStream } from "@/lib/use-run-stream";
-import { cn, hexDigest } from "@/lib/utils";
 
-interface RunConsoleProps {
+export interface RunMetricsCounts {
+  queued: number;
+  running: number;
+  awaiting_approval: number;
+  done: number;
+}
+
+export interface RunConsoleProps {
   domain: AgentDomain;
-  onStatusChange: (status: SceneStatus) => void;
-  onDomainChange: (domain: AgentDomain) => void;
+  runId: string | null;
+  status: RunStatus | null;
+  connection: StreamConnection;
+  events: RunEvent[];
+  metrics: RunMetricsCounts;
+  errorMessage?: string | null;
+  onQuickApprove?: (runId: string) => Promise<void>;
+  onQuickReject?: (runId: string) => Promise<void>;
+  onInspectRun?: (runId: string) => void;
 }
 
-function morphState(status: SceneStatus, starting: boolean): MorphState {
-  if (starting || status === "queued" || status === "running") return "running";
-  if (status === "awaiting_approval") return "awaiting";
-  if (status === "done") return "done";
-  if (status === "failed") return "failed";
-  return "idle";
+const TOOL_REGEX = /\b([a-z0-9_]+\.[a-z0-9_]+)\b/g;
+
+function highlightTools(text: string): React.ReactNode {
+  const parts = text.split(TOOL_REGEX);
+  return parts.map((part, idx) => {
+    if (idx % 2 === 1) {
+      const [ns, fn] = part.split(".");
+      return (
+        <span
+          key={`${idx}-${part}`}
+          className="rounded bg-cyan-500/12 px-1 py-0.5 font-semibold"
+        >
+          <span className="text-cyan-400">{ns}</span>
+          <span className="text-slate-500">.</span>
+          <span className="text-sky-200">{fn}</span>
+        </span>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
 }
 
-function reducedMotion(): boolean {
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+function formatTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(11, 19) || "--:--:--";
+  return d.toLocaleTimeString([], {
+    hour12: false,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
 }
 
 export function RunConsole({
   domain,
-  onStatusChange,
-  onDomainChange,
+  runId,
+  status,
+  connection,
+  events,
+  metrics,
+  errorMessage,
+  onQuickApprove,
+  onQuickReject,
+  onInspectRun,
 }: RunConsoleProps) {
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const feedEndRef = React.useRef<HTMLDivElement | null>(null);
+  const [rejecting, setRejecting] = React.useState(false);
+
   const meta = DOMAIN_META[domain];
-  const [promptState, setPromptState] = useState({
-    domain,
-    prompt: meta.samplePrompt,
-  });
-  if (promptState.domain !== domain) {
-    // Agent switched: reset to that specialist's sample prompt.
-    setPromptState({ domain, prompt: DOMAIN_META[domain].samplePrompt });
-  }
-  const prompt = promptState.prompt;
-  const setPrompt = (value: string) =>
-    setPromptState({ domain, prompt: value });
-  const [runId, setRunId] = useState<string | null>(null);
-  const [starting, setStarting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [history, setHistory] = useState<RunRecord[]>([]);
-  const [historyError, setHistoryError] = useState<string | null>(null);
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [selectedRun, setSelectedRun] = useState<RunRecord | null>(null);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const autoOpenedFor = useRef<string | null>(null);
 
-  const stream = useRunStream(runId);
-  const liveStatus: SceneStatus = stream.status ?? "idle";
-  const turn: AgentTurn | null =
-    stream.turn ?? selectedRun?.turns[selectedRun.turns.length - 1] ?? null;
-  const events: RunEvent[] = useMemo(
-    () =>
-      stream.events.length > 0 ? stream.events : (selectedRun?.events ?? []),
-    [stream.events, selectedRun],
-  );
+  React.useEffect(() => {
+    feedEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [events.length]);
 
-  useEffect(() => {
-    onStatusChange(selectedRun && !runId ? selectedRun.status : liveStatus);
-  }, [liveStatus, onStatusChange, runId, selectedRun]);
-
-  const refreshHistory = useCallback(async (filter: StatusFilter) => {
-    try {
-      const runs = await listRuns({
-        status: filter === "all" ? undefined : filter,
-        limit: 50,
-      });
-      setHistory(runs);
-      setHistoryError(null);
-    } catch (err) {
-      setHistoryError(
-        err instanceof ApiError ? err.message : "Could not load run history.",
-      );
-    }
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    listRuns({
-      status: statusFilter === "all" ? undefined : statusFilter,
-      limit: 50,
-    })
-      .then((runs) => {
-        if (!cancelled) {
-          setHistory(runs);
-          setHistoryError(null);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setHistoryError(
-            err instanceof ApiError
-              ? err.message
-              : "Could not load run history.",
-          );
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [statusFilter]);
-
-  // Refresh history once a live run settles.
-  const settledRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (
-      runId &&
-      stream.status &&
-      stream.status !== "queued" &&
-      stream.status !== "running" &&
-      settledRef.current !== runId
-    ) {
-      settledRef.current = runId;
-      void refreshHistory(statusFilter);
-    }
-  }, [refreshHistory, runId, statusFilter, stream.status]);
-
-  const handleStart = async () => {
-    setStarting(true);
-    setError(null);
-    setSelectedRun(null);
-    settledRef.current = null;
-    try {
-      const created = await startRun({ prompt, domain, wait: false });
-      setRunId(created.runId);
-      onStatusChange(created.status);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not start the run.");
-      onStatusChange("failed");
-    } finally {
-      setStarting(false);
-    }
+  const handleMouseMove = (event: React.MouseEvent<HTMLDivElement>) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const x = ((event.clientX - rect.left) / rect.width) * 100;
+    const y = ((event.clientY - rect.top) / rect.height) * 100;
+    containerRef.current?.style.setProperty("--mx", `${x.toFixed(1)}%`);
+    containerRef.current?.style.setProperty("--my", `${y.toFixed(1)}%`);
   };
 
-  const handleSelectRun = async (row: RunRecord) => {
-    setRunId(null);
-    try {
-      const full = await getRun(row.runId);
-      setSelectedRun(full);
-      onDomainChange(full.domain);
-      onStatusChange(full.status);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not load the run.");
-    }
-  };
-
-  // Animate incoming SSE log lines without layout thrashing:
-  // transform/opacity only, on the newest line.
-  const logRef = useRef<HTMLDivElement>(null);
-  const animatedSeq = useRef(0);
-  useLayoutEffect(() => {
-    const container = logRef.current;
-    const latest = events[events.length - 1];
-    if (!container || !latest || latest.seq <= animatedSeq.current) return;
-    animatedSeq.current = latest.seq;
-    const line = container.querySelector<HTMLElement>(
-      `[data-seq="${latest.seq}"]`,
-    );
-    if (line && !reducedMotion()) {
-      gsap.fromTo(
-        line,
-        { opacity: 0, y: 10 },
-        { opacity: 1, y: 0, duration: 0.45, ease: "power3.out" },
-      );
-    }
-    container.scrollTop = container.scrollHeight;
-  }, [events]);
-
-  // AgentTurn card + proposedActions entrance.
-  const turnRef = useRef<HTMLDivElement>(null);
-  const turnKey = turn ? `${turn.runId}:${turn.status}` : null;
-  useLayoutEffect(() => {
-    if (!turnRef.current || !turnKey || reducedMotion()) return;
-    const ctx = gsap.context(() => {
-      gsap.fromTo(
-        ".turn-card",
-        { opacity: 0, y: 18, scale: 0.99 },
-        { opacity: 1, y: 0, scale: 1, duration: 0.55, ease: "power3.out" },
-      );
-      gsap.fromTo(
-        ".proposed-action",
-        { opacity: 0, x: -14 },
-        {
-          opacity: 1,
-          x: 0,
-          duration: 0.45,
-          stagger: 0.09,
-          delay: 0.12,
-          ease: "power3.out",
-        },
-      );
-    }, turnRef);
-    return () => ctx.revert();
-  }, [turnKey]);
-
-  const displayStatus: SceneStatus =
-    selectedRun && !runId ? selectedRun.status : liveStatus;
-  const approvalRunId =
-    displayStatus === "awaiting_approval"
-      ? (runId ?? selectedRun?.runId ?? null)
-      : null;
-
-  // Amber lock state: open the approval drawer once per blocked run.
-  useEffect(() => {
-    if (approvalRunId && autoOpenedFor.current !== approvalRunId) {
-      autoOpenedFor.current = approvalRunId;
-      setDrawerOpen(true);
-    }
-  }, [approvalRunId]);
-
-  const handleDecision = useCallback(
-    (status: RunStatus) => {
-      onStatusChange(status);
-      void refreshHistory(statusFilter);
-      const decidedId = runId ?? selectedRun?.runId;
-      if (decidedId) {
-        getRun(decidedId)
-          .then((full) => setSelectedRun(full))
-          .catch(() => undefined);
-      }
-    },
-    [onStatusChange, refreshHistory, runId, selectedRun, statusFilter],
-  );
+  const isStreaming =
+    connection === "connecting" ||
+    connection === "open" ||
+    status === "queued" ||
+    status === "running";
 
   return (
-    <div className="grid gap-6">
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex flex-wrap items-center gap-3">
-            {meta.role}
-            <Badge variant="outline">{domain}</Badge>
-            <span className="font-mono text-[11px] font-normal text-muted-foreground">
-              {hexDigest(domain)}
+    <motion.section
+      ref={containerRef}
+      layout
+      transition={{ layout: { type: "spring", stiffness: 260, damping: 28 } }}
+      onMouseMove={handleMouseMove}
+      aria-label="Live execution console"
+      className="obsidian-glass spotlight-surface rounded-2xl p-5 sm:p-6"
+    >
+      {/* Header + Rolling Odometer Metrics */}
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+        <div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="font-mono text-[11px] uppercase tracking-[0.22em] text-cyan-400">
+              Live Execution Console
             </span>
-          </CardTitle>
-          <CardDescription>
-            {meta.tagline} Read-only by default — proposed actions park in{" "}
-            <span className="text-status-awaiting-approval">awaiting_approval</span>{" "}
-            for a human.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4">
-          <div className="flex flex-wrap gap-1.5" aria-label="Read-only tools">
+            {runId && (
+              <span className="rounded-md border border-slate-700/80 bg-slate-900/90 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                {runId}
+              </span>
+            )}
+          </div>
+          <h2 className="mt-1 text-lg font-semibold tracking-tight text-slate-100">
+            {meta.role} — SSE Stream
+          </h2>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             {meta.readTools.map((tool) => (
               <span
                 key={tool}
-                className="rounded-md border border-border bg-obsidian-800/70 px-2 py-1 font-mono text-[11px] text-muted-foreground"
+                className="rounded-md border border-slate-800 bg-slate-950/80 px-2 py-0.5 font-mono text-[10px] text-cyan-300/90"
               >
                 {tool}
               </span>
             ))}
           </div>
+        </div>
 
-          <label className="grid gap-2">
-            <span className="text-sm font-medium">Task for the specialist</span>
-            <textarea
-              value={prompt}
-              onChange={(event) => setPrompt(event.target.value)}
-              rows={3}
-              maxLength={8000}
-              className="w-full resize-y rounded-lg border border-input bg-obsidian-900/80 px-3.5 py-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              placeholder={`Describe the ${meta.label} problem…`}
-            />
-          </label>
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <OdometerCounter label="Queued" value={metrics.queued} tone="slate" />
+          <OdometerCounter label="Running" value={metrics.running} tone="cyan" />
+          <OdometerCounter
+            label="Awaiting approval"
+            value={metrics.awaiting_approval}
+            tone="amber"
+          />
+          <OdometerCounter label="Done" value={metrics.done} tone="emerald" />
+        </div>
+      </div>
 
-          <div className="flex flex-wrap items-center gap-4">
-            <MorphingActionButton
-              state={morphState(displayStatus, starting)}
-              idleLabel={`Run ${meta.label} agent`}
-              onClick={handleStart}
-              disabled={prompt.trim().length === 0}
-            />
-            <StepIndicator status={displayStatus} />
-            {approvalRunId && (
-              <Button
-                variant="outline"
-                onClick={() => setDrawerOpen(true)}
-                className="border-status-awaiting-approval/60 text-status-awaiting-approval hover:bg-status-awaiting-approval/10"
-              >
-                <Lock aria-hidden="true" />
-                Review approval
-              </Button>
-            )}
-          </div>
-
-          {error && (
-            <p
-              role="alert"
-              className="rounded-lg border border-status-failed/50 bg-status-failed/10 px-3.5 py-2.5 text-sm text-status-failed"
-            >
-              {error}
-            </p>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Terminal className="h-4 w-4 text-primary" aria-hidden="true" />
-            Live execution console
-            <span className="ml-auto font-mono text-[11px] font-normal text-muted-foreground">
-              {runId
-                ? `${runId} · ${hexDigest(runId)} · sse ${stream.connection}`
-                : selectedRun
-                  ? `${selectedRun.runId} · ${hexDigest(selectedRun.runId)} · history`
-                  : "no run selected"}
-            </span>
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div
-            ref={logRef}
-            role="log"
-            aria-live="polite"
-            aria-label="Run event log"
-            className="log-scroll h-56 overflow-y-auto rounded-lg border border-border bg-obsidian-950/90 p-4 font-mono text-[13px] leading-relaxed"
-          >
-            {events.length === 0 && (
-              <p className="text-muted-foreground">
-                <span className="text-primary">▸</span> Start a run to stream
-                supervisor events here over SSE.
-              </p>
-            )}
-            {events.map((event) => (
-              <p key={event.seq} data-seq={event.seq} className="flex gap-3 py-0.5">
-                <span className="shrink-0 text-muted-foreground">
-                  {new Date(event.createdAt).toLocaleTimeString()}
-                </span>
-                <span
-                  className={cn(
-                    "shrink-0",
-                    event.type === "run.failed" && "text-status-failed",
-                    event.type === "run.awaiting_approval" &&
-                      "text-status-awaiting-approval",
-                    event.type === "run.done" && "text-status-done",
-                    event.type === "agent.turn" && "text-primary",
-                    event.type === "approval.approved" && "text-primary",
-                    event.type === "approval.rejected" && "text-status-failed",
-                    (event.type === "run.queued" || event.type === "run.started") &&
-                      "text-status-running",
-                  )}
-                >
-                  {event.type}
-                </span>
-                <span className="min-w-0 text-foreground/90">{event.message}</span>
-              </p>
-            ))}
-          </div>
-        </CardContent>
-      </Card>
-
-      {turn && (
-        <div ref={turnRef}>
-          <Card className="turn-card">
-            <CardHeader>
-              <CardTitle className="flex flex-wrap items-center gap-3">
-                Agent turn
-                <Badge variant={turn.status}>{STATUS_LABEL[turn.status]}</Badge>
-                <span className="font-mono text-[11px] font-normal text-muted-foreground">
-                  {turn.runId} · {hexDigest(turn.runId)}
-                </span>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="grid gap-4">
-              <p className="text-[15px] leading-relaxed text-foreground/95">
-                {turn.summary}
-              </p>
-              {turn.proposedActions.length > 0 && (
-                <ul className="grid gap-2.5" aria-label="Proposed actions">
-                  {turn.proposedActions.map((action) => (
-                    <li
-                      key={action.id}
-                      className="proposed-action glass-soft flex gap-3 rounded-lg px-4 py-3"
-                    >
-                      <Lock
-                        className="mt-0.5 h-4 w-4 shrink-0 text-status-awaiting-approval"
-                        aria-hidden="true"
-                      />
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium">
-                          {action.title}
-                          <span className="ml-2 font-mono text-[11px] font-normal text-muted-foreground">
-                            {action.id}
-                          </span>
-                        </p>
-                        <p className="text-sm text-muted-foreground">
-                          {action.description}
-                        </p>
-                        <p className="mt-1 font-mono text-[11px] uppercase tracking-wider text-status-awaiting-approval">
-                          {action.requiresApproval
-                            ? "requires human approval"
-                            : "no approval required"}
-                        </p>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </CardContent>
-          </Card>
+      {/* Existing StepIndicator integrated cleanly */}
+      {status && (
+        <div className="mt-4">
+          <StepIndicator status={status} />
         </div>
       )}
 
-      <ApprovalDrawer
-        runId={approvalRunId ?? runId ?? selectedRun?.runId ?? null}
-        open={drawerOpen}
-        onOpenChange={setDrawerOpen}
-        onDecision={handleDecision}
-      />
-
-      <section aria-label="Run history" className="grid gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <h3 className="text-base font-semibold">MongoDB run history</h3>
-          <StatusPicker value={statusFilter} onChange={setStatusFilter} />
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => void refreshHistory(statusFilter)}
-            className="ml-auto"
-          >
-            <RefreshCw aria-hidden="true" />
-            Refresh
-          </Button>
+      {errorMessage && (
+        <div
+          role="alert"
+          className="mt-4 rounded-xl border border-rose-500/40 bg-rose-950/35 px-4 py-3 font-mono text-xs text-rose-200"
+        >
+          {errorMessage}
         </div>
-        {historyError && (
-          <p
-            role="alert"
-            className="rounded-lg border border-status-awaiting-approval/50 bg-status-awaiting-approval/10 px-3.5 py-2.5 text-sm text-status-awaiting-approval"
-          >
-            {historyError}
-          </p>
-        )}
-        <DataTable<RunRecord>
-          caption="Run history from MongoDB. Arrow keys move between runs, Enter loads a run."
-          rows={history}
-          rowKey={(row) => row.runId}
-          selectedKey={selectedRun?.runId ?? runId}
-          onRowSelect={handleSelectRun}
-          emptyMessage="No runs yet. Start one above — it will be persisted in MongoDB and appear here."
-          columns={[
-            {
-              key: "run",
-              header: "Run",
-              render: (row) => (
-                <span className="font-mono text-xs">
-                  {row.runId}
-                  <span className="block text-[11px] text-muted-foreground">
-                    {hexDigest(row.runId)}
+      )}
+
+      {/* Obsidian Terminal Pane */}
+      <motion.div
+        layout
+        className="mt-5 overflow-hidden rounded-xl border border-slate-800/90 bg-[#020612]/90 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08)]"
+      >
+        <div className="flex items-center justify-between border-b border-slate-800/80 bg-slate-950/80 px-4 py-2.5">
+          <div className="flex items-center gap-2">
+            <span className="h-2.5 w-2.5 rounded-full bg-slate-700" />
+            <span className="h-2.5 w-2.5 rounded-full bg-slate-700" />
+            <span className="h-2.5 w-2.5 rounded-full bg-cyan-500/80" />
+            <span className="ml-2 font-mono text-[11px] text-slate-400">
+              {runId ? `/api/v1/runs/${runId}/events` : "signet://sse/idle"}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {status === "awaiting_approval" ? (
+              <span className="badge-amber-shimmer rounded-full px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-widest">
+                {STATUS_LABEL[status]}
+              </span>
+            ) : (
+              <span className="rounded-full border border-slate-800 bg-slate-900 px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-widest text-cyan-300">
+                {status ? STATUS_LABEL[status] : connection}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <motion.div
+          layout
+          className="max-h-[420px] min-h-[168px] space-y-2 overflow-y-auto px-4 py-4 font-mono text-xs"
+        >
+          {events.length === 0 ? (
+            <div className="flex h-32 flex-col items-center justify-center text-center text-slate-500">
+              <p className="font-mono text-xs text-slate-400">
+                Standing by for supervisor dispatch
+                <span className="terminal-caret ml-1.5" aria-hidden="true" />
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Read-only probes ({meta.readTools.join(", ")}) and signed dry-run diffs stream live.
+              </p>
+            </div>
+          ) : (
+            <AnimatePresence initial={false}>
+              {events.map((evt) => (
+                <motion.div
+                  key={`${evt.runId}-${evt.seq}`}
+                  layout
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ type: "spring", stiffness: 360, damping: 28 }}
+                  className="grid grid-cols-[66px_142px_1fr] items-baseline gap-2.5 rounded-lg border border-transparent px-2 py-1.5 transition-colors hover:border-slate-800/80 hover:bg-slate-900/55"
+                >
+                  <span className="text-[10px] text-slate-500">
+                    {formatTime(evt.createdAt)}
                   </span>
-                </span>
-              ),
-            },
-            {
-              key: "domain",
-              header: "Agent",
-              render: (row) => (
-                <span>
-                  {DOMAIN_META[row.domain].label}
-                  <span className="block font-mono text-[11px] text-muted-foreground">
-                    {row.domain}
+                  <span
+                    className={[
+                      "truncate rounded px-1.5 py-0.5 text-center text-[10px] uppercase tracking-wider",
+                      evt.type === "run.awaiting_approval"
+                        ? "bg-amber-500/15 text-amber-300"
+                        : evt.type === "run.failed" ||
+                            evt.type === "approval.rejected"
+                          ? "bg-rose-500/15 text-rose-300"
+                          : evt.type === "run.done" ||
+                              evt.type === "approval.approved"
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : "bg-cyan-500/12 text-cyan-300",
+                    ].join(" ")}
+                  >
+                    {evt.type}
                   </span>
-                </span>
-              ),
-            },
-            {
-              key: "status",
-              header: "Status",
-              render: (row) => (
-                <Badge variant={row.status}>{STATUS_LABEL[row.status]}</Badge>
-              ),
-            },
-            {
-              key: "prompt",
-              header: "Prompt",
-              className: "max-w-xs",
-              render: (row) => (
-                <span className="line-clamp-2 text-muted-foreground">
-                  {row.prompt}
-                </span>
-              ),
-            },
-            {
-              key: "model",
-              header: "Provider / model",
-              render: (row) => (
-                <span className="font-mono text-xs text-muted-foreground">
-                  {row.provider}
-                  <span className="block">{row.model}</span>
-                </span>
-              ),
-            },
-            {
-              key: "created",
-              header: "Created",
-              render: (row) => (
-                <span className="whitespace-nowrap text-muted-foreground">
-                  {new Date(row.createdAt).toLocaleString()}
-                </span>
-              ),
-            },
-          ]}
-        />
-      </section>
-    </div>
+                  <div className="min-w-0 break-words text-slate-200">
+                    {highlightTools(evt.message)}
+                  </div>
+                </motion.div>
+              ))}
+            </AnimatePresence>
+          )}
+
+          {isStreaming && events.length > 0 && (
+            <div className="flex items-center gap-2 px-2 pt-1 text-[11px] text-cyan-300/80">
+              <span>streaming SSE events</span>
+              <span className="terminal-caret" aria-hidden="true" />
+            </div>
+          )}
+          <div ref={feedEndRef} />
+        </motion.div>
+
+        {/* Inline Tactile Human Approval Gate */}
+        <AnimatePresence>
+          {status === "awaiting_approval" && runId && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={{ type: "spring", stiffness: 300, damping: 28 }}
+              className="border-t border-amber-500/25 bg-gradient-to-r from-amber-950/35 via-slate-950/90 to-slate-950/90 px-4 py-4"
+            >
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-amber-300">
+                    Human Approval Gate Locked
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-300">
+                    Signed dry-run diff ready. Inspect the full plan or press and hold to authorize execution.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {onInspectRun && (
+                    <button
+                      type="button"
+                      onClick={() => onInspectRun(runId)}
+                      className="rounded-xl border border-slate-700/80 bg-slate-900/80 px-3.5 py-2.5 text-xs font-medium text-slate-200 transition hover:border-cyan-400/50 hover:text-cyan-200"
+                    >
+                      Inspect Diff
+                    </button>
+                  )}
+
+                  {onQuickReject && (
+                    <button
+                      type="button"
+                      disabled={rejecting}
+                      onClick={async () => {
+                        setRejecting(true);
+                        try {
+                          await onQuickReject(runId);
+                        } finally {
+                          setRejecting(false);
+                        }
+                      }}
+                      className="rounded-xl border border-rose-500/35 bg-rose-950/30 px-3.5 py-2.5 text-xs font-medium text-rose-200 transition hover:border-rose-400/70 hover:bg-rose-950/50 disabled:opacity-50"
+                    >
+                      {rejecting ? "Rejecting…" : "Reject"}
+                    </button>
+                  )}
+
+                  {onQuickApprove && (
+                    <HoldApproveButton
+                      label="Press & Hold to Approve"
+                      onConfirm={() => onQuickApprove(runId)}
+                    />
+                  )}
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </motion.div>
+    </motion.section>
   );
 }

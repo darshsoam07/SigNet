@@ -1,89 +1,86 @@
 "use client";
 
-import { Check, Loader2, Lock, Play, X } from "lucide-react";
-import type { ButtonHTMLAttributes } from "react";
+import * as React from "react";
+import { motion } from "motion/react";
 
-import { cn } from "@/lib/utils";
+export type MorphingButtonState =
+  | "idle"
+  | "running"
+  | "awaiting"
+  | "done"
+  | "failed";
 
-export type MorphState = "idle" | "running" | "awaiting" | "done" | "failed";
-
-interface MorphingActionButtonProps
-  extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children"> {
-  state: MorphState;
+export interface MorphingActionButtonProps {
+  state: MorphingButtonState;
   idleLabel: string;
+  onClick?: () => void;
+  disabled?: boolean;
+  type?: "button" | "submit";
+  className?: string;
 }
 
-const STATE_STYLE: Record<
-  MorphState,
-  { label: string; className: string; icon: typeof Play }
+const STATE_CONFIG: Record<
+  MorphingButtonState,
+  { label: (idle: string) => string; classes: string; dot: string }
 > = {
   idle: {
-    label: "",
-    className:
-      "bg-primary text-primary-foreground shadow-[0_0_28px_rgba(34,211,238,0.4)] hover:bg-primary/90",
-    icon: Play,
+    label: (idle) => idle,
+    classes:
+      "border-cyan-400/50 bg-cyan-500/20 text-cyan-100 shadow-[0_0_24px_-6px_rgba(34,211,238,0.6)] hover:bg-cyan-400/30",
+    dot: "bg-cyan-300",
   },
   running: {
-    label: "Agent running",
-    className:
-      "bg-accent text-accent-foreground shadow-[0_0_28px_rgba(99,102,241,0.5)]",
-    icon: Loader2,
+    label: () => "Running specialist…",
+    classes:
+      "border-indigo-400/50 bg-indigo-500/20 text-indigo-100 shadow-[0_0_24px_-6px_rgba(129,140,248,0.6)]",
+    dot: "bg-indigo-300 animate-pulse",
   },
   awaiting: {
-    label: "Awaiting approval",
-    className:
-      "bg-status-awaiting-approval text-obsidian-950 shadow-[0_0_28px_rgba(245,158,11,0.45)]",
-    icon: Lock,
+    label: () => "Awaiting approval",
+    classes:
+      "badge-amber-shimmer text-amber-200 shadow-[0_0_24px_-6px_rgba(245,158,11,0.55)]",
+    dot: "bg-amber-300 animate-pulse",
   },
   done: {
-    label: "Run complete",
-    className:
-      "bg-status-done text-obsidian-950 shadow-[0_0_28px_rgba(52,211,153,0.4)]",
-    icon: Check,
+    label: (idle) => idle,
+    classes:
+      "border-emerald-400/50 bg-emerald-500/20 text-emerald-100 shadow-[0_0_24px_-6px_rgba(16,185,129,0.55)] hover:bg-emerald-400/25",
+    dot: "bg-emerald-300",
   },
   failed: {
-    label: "Run failed — retry",
-    className:
-      "bg-status-failed text-obsidian-950 shadow-[0_0_28px_rgba(251,113,133,0.45)]",
-    icon: X,
+    label: (idle) => idle,
+    classes:
+      "border-rose-400/50 bg-rose-500/20 text-rose-100 shadow-[0_0_24px_-6px_rgba(251,113,133,0.55)] hover:bg-rose-400/25",
+    dot: "bg-rose-300",
   },
 };
 
-/**
- * Morphing action button: label, icon, colour and width transition
- * between run states instead of swapping abruptly. State changes are
- * announced via aria-live for screen readers.
- */
 export function MorphingActionButton({
   state,
   idleLabel,
-  className,
-  disabled,
-  ...props
+  onClick,
+  disabled = false,
+  type = "button",
+  className = "",
 }: MorphingActionButtonProps) {
-  const style = STATE_STYLE[state];
-  const Icon = style.icon;
-  const label = state === "idle" ? idleLabel : style.label;
+  const cfg = STATE_CONFIG[state];
+  const isDisabled = disabled || state === "running";
+
   return (
-    <button
-      type="button"
-      disabled={disabled || state === "running"}
-      aria-live="polite"
-      data-state={state}
-      className={cn(
-        "inline-flex h-11 min-w-44 items-center justify-center gap-2 rounded-lg px-6 text-sm font-semibold transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-80",
-        style.className,
+    <motion.button
+      type={type}
+      onClick={onClick}
+      disabled={isDisabled}
+      whileTap={isDisabled ? undefined : { scale: 0.97 }}
+      aria-busy={state === "running"}
+      className={[
+        "relative inline-flex items-center justify-center gap-2 rounded-xl border px-5 py-2.5 font-mono text-xs font-semibold uppercase tracking-widest transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 disabled:cursor-not-allowed disabled:opacity-60",
+        cfg.classes,
         className,
-      )}
-      {...props}
+      ].join(" ")}
     >
-      <Icon
-        className={cn("h-4 w-4 shrink-0", state === "running" && "animate-spin")}
-        aria-hidden="true"
-      />
-      <span key={label} className="transition-opacity duration-300">
-        {label}
-      </span>
-    </button>
+      <span className={["h-2 w-2 rounded-full", cfg.dot].join(" ")} />
+      <span>{cfg.label(idleLabel)}</span>
+    </motion.button>
   );
 }

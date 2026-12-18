@@ -1,453 +1,367 @@
 "use client";
 
-import type { RunStatus } from "@signet/contracts";
-import gsap from "gsap";
-import {
-  BadgeCheck,
-  BadgeX,
-  Check,
-  Copy,
-  Lock,
-  ShieldAlert,
-  ShieldCheck,
-} from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import * as React from "react";
+import { AnimatePresence, motion } from "motion/react";
 
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Sheet } from "@/components/ui/sheet";
 import {
-  ApiError,
   approveRun,
   getApproval,
   mintDevToken,
   rejectRun,
   type ActorRole,
   type ApprovalView,
+  type RunRecord,
 } from "@/lib/api";
-import { DOMAIN_META } from "@/lib/domains";
-import { cn } from "@/lib/utils";
+import { DOMAIN_META, STATUS_LABEL } from "@/lib/domains";
+import { HoldApproveButton } from "@/components/ui/hold-approve-button";
 
-interface ApprovalDrawerProps {
-  runId: string | null;
+export interface ApprovalDrawerProps {
+  run: RunRecord | null;
   open: boolean;
-  onOpenChange: (open: boolean) => void;
-  /** Fired after backend confirmation so the scene can transition. */
-  onDecision: (status: RunStatus) => void;
+  onClose: () => void;
+  onDecisionCommitted: (runId: string) => Promise<void> | void;
 }
 
-const ROLES: ActorRole[] = ["viewer", "operator", "admin"];
+function DiffViewer({ diffText }: { diffText: string }) {
+  const lines = diffText.split("\n");
+  return (
+    <div className="overflow-x-auto rounded-xl border border-slate-800/90 bg-[#020612] font-mono text-xs leading-relaxed">
+      {lines.map((line, index) => {
+        const isAdd = line.startsWith("+") && !line.startsWith("+++");
+        const isRemove = line.startsWith("-") && !line.startsWith("---");
+        const isHunk = line.startsWith("@@");
+        return (
+          <div
+            key={`${index}-${line.slice(0, 12)}`}
+            className={[
+              "grid grid-cols-[36px_1fr] px-3 py-0.5",
+              isAdd
+                ? "bg-emerald-500/12 text-emerald-300"
+                : isRemove
+                  ? "bg-rose-500/12 text-rose-300"
+                  : isHunk
+                    ? "bg-cyan-500/10 text-cyan-300"
+                    : "text-slate-400",
+            ].join(" ")}
+          >
+            <span className="select-none text-[10px] text-slate-600">
+              {index + 1}
+            </span>
+            <span className="whitespace-pre">{line || " "}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
-/**
- * Approval drawer: signed dry-run diff, copyable SHA-256 digest pill
- * with live signature-verification badge, operator role status, and
- * explicit Approve / Reject controls wired to the role-checked
- * backend endpoints. GSAP timeline reveals the diff line by line.
- */
 export function ApprovalDrawer({
-  runId,
+  run,
   open,
-  onOpenChange,
-  onDecision,
+  onClose,
+  onDecisionCommitted,
 }: ApprovalDrawerProps) {
-  const [loaded, setLoaded] = useState<{
-    key: string;
-    view: ApprovalView | null;
-    error: string | null;
-  }>({ key: "", view: null, error: null });
-  const savedActor = useSyncExternalStore(
-    () => () => undefined,
-    () => window.localStorage.getItem("approval-actor") ?? "darsh",
-    () => "darsh",
+  const [approvalView, setApprovalView] = React.useState<ApprovalView | null>(
+    null,
   );
-  const savedRole = useSyncExternalStore(
-    () => () => undefined,
-    () => {
-      const value = window.localStorage.getItem("approval-role");
-      return value === "viewer" || value === "admin" ? value : "operator";
-    },
-    () => "operator",
-  );
-  const [actorOverride, setActorOverride] = useState<string | null>(null);
-  const [roleOverride, setRoleOverride] = useState<ActorRole | null>(null);
-  const actor = actorOverride ?? savedActor;
-  const role = roleOverride ?? (savedRole as ActorRole);
-  const setActor = setActorOverride;
-  const setRole = setRoleOverride;
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [decided, setDecided] = useState<{
-    runId: string;
-    status: RunStatus;
-  } | null>(null);
-  const decidedStatus =
-    decided && decided.runId === runId ? decided.status : null;
-  const contentRef = useRef<HTMLDivElement>(null);
+  const [loadedRunId, setLoadedRunId] = React.useState<string | null>(null);
+  const [role, setRole] = React.useState<ActorRole>("operator");
+  const [note, setNote] = React.useState("");
+  const [submitting, setSubmitting] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
 
-  const loadKey = open && runId ? runId : "";
-  const view = loaded.key === loadKey ? loaded.view : null;
-  const loadError = loaded.key === loadKey ? loaded.error : null;
+  const runId = open ? run?.runId ?? null : null;
 
-  useEffect(() => {
-    if (!open || !runId) return;
+  React.useEffect(() => {
+    if (!runId) return;
     let cancelled = false;
-    getApproval(runId)
-      .then((data) => {
-        if (!cancelled) setLoaded({ key: runId, view: data, error: null });
+
+    void getApproval(runId)
+      .then((view) => {
+        if (!cancelled) {
+          setApprovalView(view);
+          setLoadedRunId(runId);
+          setError(null);
+        }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setLoaded({
-            key: runId,
-            view: null,
-            error:
-              err instanceof ApiError
-                ? err.message
-                : "Could not load approval.",
-          });
+          setApprovalView(null);
+          setLoadedRunId(runId);
+          setError(
+            err instanceof Error ? err.message : "Failed to load approval payload",
+          );
         }
       });
+
     return () => {
       cancelled = true;
     };
-  }, [open, runId]);
+  }, [runId]);
 
-  // GSAP timeline reveal: header, digest pill, then diff lines stagger.
-  useLayoutEffect(() => {
-    if (!open || !view || !contentRef.current) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const ctx = gsap.context(() => {
-      gsap
-        .timeline({ defaults: { ease: "power3.out" } })
-        .fromTo(
-          ".approval-head",
-          { opacity: 0, y: 16 },
-          { opacity: 1, y: 0, duration: 0.45 },
-        )
-        .fromTo(
-          ".digest-pill",
-          { opacity: 0, scale: 0.96 },
-          { opacity: 1, scale: 1, duration: 0.4 },
-          "-=0.2",
-        )
-        .fromTo(
-          ".diff-line",
-          { opacity: 0, x: -12 },
-          { opacity: 1, x: 0, duration: 0.35, stagger: 0.045 },
-          "-=0.15",
-        )
-        .fromTo(
-          ".approval-controls",
-          { opacity: 0, y: 14 },
-          { opacity: 1, y: 0, duration: 0.45 },
-          "-=0.1",
-        );
-    }, contentRef);
-    return () => ctx.revert();
-  }, [open, view]);
+  React.useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
 
-  const copyDigest = useCallback(async () => {
-    if (!view?.dryRun) return;
-    await navigator.clipboard.writeText(view.dryRun.digest);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
-  }, [view]);
+  const activeApproval = loadedRunId === run?.runId ? approvalView : null;
+  const dryRun = activeApproval?.dryRun ?? run?.dryRun ?? null;
+  const status = activeApproval?.status ?? run?.status ?? "queued";
+  const decision = activeApproval?.decision ?? run?.approval ?? null;
+  const canDecide = status === "awaiting_approval" && role !== "viewer";
 
-  const decide = async (decision: "approve" | "reject") => {
-    if (!runId) return;
-    setBusy(decision);
-    setActionError(null);
+  const commitDecision = async (kind: "approve" | "reject") => {
+    if (!run) return;
+    setSubmitting(true);
+    setError(null);
     try {
-      window.localStorage.setItem("approval-actor", actor);
-      window.localStorage.setItem("approval-role", role);
-      const token = await mintDevToken(actor.trim() || "operator", role);
-      const result =
-        decision === "approve"
-          ? await approveRun(runId, token, note, view?.dryRun?.digest)
-          : await rejectRun(runId, token, note, view?.dryRun?.digest);
-      setDecided({ runId, status: result.status });
-      onDecision(result.status);
-      const refreshed = await getApproval(runId);
-      setLoaded({ key: runId, view: refreshed, error: null });
-    } catch (err) {
-      setActionError(
-        err instanceof ApiError ? err.message : "Decision failed.",
+      const token = await mintDevToken(`signet-${role}`, role);
+      if (kind === "approve") {
+        await approveRun(run.runId, token, note.trim(), dryRun?.digest);
+      } else {
+        await rejectRun(run.runId, token, note.trim(), dryRun?.digest);
+      }
+      await onDecisionCommitted(run.runId);
+      setNote("");
+      onClose();
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error ? err.message : `Failed to ${kind} run`,
       );
+      throw err;
     } finally {
-      setBusy(null);
+      setSubmitting(false);
     }
   };
 
-  const dryRun = view?.dryRun ?? null;
-  const alreadyDecided = Boolean(view?.decision) || decidedStatus !== null;
-  const canDecide = role === "operator" || role === "admin";
-
   return (
-    <Sheet
-      open={open}
-      onOpenChange={onOpenChange}
-      title="Approval gate"
-      description="Mutating actions are halted. Review the signed dry-run diff before deciding."
-    >
-      <div ref={contentRef} className="grid gap-5">
-        {loadError && (
-          <p
-            role="alert"
-            className="rounded-lg border border-status-failed/50 bg-status-failed/10 px-3.5 py-2.5 text-sm text-status-failed"
-          >
-            {loadError}
-          </p>
-        )}
-        {!view && !loadError && (
-          <p className="text-sm text-muted-foreground">
-            Loading signed dry-run diff…
-          </p>
-        )}
+    <AnimatePresence>
+      {open && run && (
+        <>
+          <motion.div
+            key="inspector-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={onClose}
+            className="fixed inset-0 z-40 bg-slate-950/70 backdrop-blur-sm"
+          />
 
-        {view && (
-          <>
-            <div className="approval-head grid gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-status-awaiting-approval/60 bg-status-awaiting-approval/15 text-status-awaiting-approval">
-                  <Lock className="h-4 w-4" aria-hidden="true" />
-                </span>
-                <div>
-                  <p className="text-sm font-semibold">
-                    {DOMAIN_META[view.domain].role}
-                  </p>
-                  <p className="font-mono text-[11px] text-muted-foreground">
-                    {view.runId} · {view.domain} · {view.status}
+          <motion.aside
+            key="inspector-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Inspect run ${run.runId}`}
+            initial={{ x: "100%" }}
+            animate={{ x: 0 }}
+            exit={{ x: "100%" }}
+            transition={{ type: "spring", stiffness: 320, damping: 32 }}
+            className="obsidian-glass fixed inset-y-0 right-0 z-50 flex w-full max-w-2xl flex-col border-l border-slate-700/70 bg-[#040915]/95 shadow-[-24px_0_80px_rgba(0,0,0,0.85)]"
+          >
+            {/* Header */}
+            <div className="flex items-start justify-between gap-4 border-b border-slate-800/80 px-6 py-5">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-[11px] uppercase tracking-[0.2em] text-cyan-400">
+                    Run Inspector
+                  </span>
+                  <span className="rounded bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-300 ring-1 ring-slate-700/80">
+                    {run.runId}
+                  </span>
+                  {activeApproval && (
+                    <span
+                      className={[
+                        "rounded-full px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider",
+                        activeApproval.signatureValid
+                          ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+                          : "bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/30",
+                      ].join(" ")}
+                    >
+                      {activeApproval.signatureValid
+                        ? "HMAC Verified"
+                        : "Signature Invalid"}
+                    </span>
+                  )}
+                </div>
+                <h3 className="mt-1.5 text-base font-semibold text-slate-100">
+                  {DOMAIN_META[run.domain].label} — {run.prompt}
+                </h3>
+              </div>
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close inspector"
+                className="rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 font-mono text-xs text-slate-400 transition hover:border-slate-600 hover:text-slate-100"
+              >
+                ESC
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
+              {error && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-3 font-mono text-xs text-rose-200"
+                >
+                  {error}
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-3">
+                <div className="rounded-xl border border-slate-800/80 bg-slate-950/70 p-3">
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
+                    Status
+                  </span>
+                  <p className="mt-1 font-mono text-xs uppercase text-amber-300">
+                    {STATUS_LABEL[status]}
                   </p>
                 </div>
-                {view.signatureValid ? (
-                  <Badge variant="done" className="ml-auto">
-                    <BadgeCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                    signature verified
-                  </Badge>
+                <div className="rounded-xl border border-slate-800/80 bg-slate-950/70 p-3">
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
+                    Provider / Mode
+                  </span>
+                  <p className="mt-1 truncate font-mono text-xs text-cyan-300">
+                    {run.provider} ({run.llmMode})
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-800/80 bg-slate-950/70 p-3">
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
+                    Digest Pin
+                  </span>
+                  <p className="mt-1 truncate font-mono text-xs text-slate-300">
+                    {dryRun?.digest.slice(0, 14) ?? "Read-only"}
+                  </p>
+                </div>
+              </div>
+
+              {/* Proposed Actions */}
+              {dryRun && dryRun.actions.length > 0 && (
+                <div>
+                  <h4 className="mb-2.5 font-mono text-[11px] uppercase tracking-[0.18em] text-slate-400">
+                    Proposed Action Plan ({dryRun.actions.length})
+                  </h4>
+                  <ol className="space-y-2.5">
+                    {dryRun.actions.map((action, idx) => (
+                      <li
+                        key={action.actionId}
+                        className="rounded-xl border border-slate-800/80 bg-slate-950/65 p-3.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-medium text-slate-100">
+                            {idx + 1}. {action.title}
+                          </span>
+                          <span className="rounded bg-cyan-500/12 px-2 py-0.5 font-mono text-[10px] uppercase text-cyan-300">
+                            {action.kind}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-400">
+                          {action.description}
+                        </p>
+                        {action.changes.length > 0 && (
+                          <ul className="mt-2 space-y-1 border-t border-slate-800/70 pt-2 font-mono text-[11px] text-slate-300">
+                            {action.changes.map((c, i) => (
+                              <li key={i}>• {c}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+
+              {/* Signed Diff */}
+              <div>
+                <h4 className="mb-2.5 font-mono text-[11px] uppercase tracking-[0.18em] text-slate-400">
+                  Dry-Run Diff
+                </h4>
+                {dryRun?.diffText ? (
+                  <DiffViewer diffText={dryRun.diffText} />
                 ) : (
-                  <Badge variant="failed" className="ml-auto">
-                    <BadgeX className="h-3.5 w-3.5" aria-hidden="true" />
-                    signature invalid
-                  </Badge>
+                  <div className="rounded-xl border border-slate-800/80 bg-slate-950/60 p-4 font-mono text-xs text-slate-400">
+                    No mutating diff attached to this run yet.
+                  </div>
                 )}
               </div>
 
-              {dryRun && (
-                <button
-                  type="button"
-                  onClick={copyDigest}
-                  aria-label={`Copy SHA-256 digest ${dryRun.digest}`}
-                  className="digest-pill group flex items-center gap-2 rounded-full border border-primary/40 bg-primary/10 py-2 pl-4 pr-3 text-left transition-all duration-300 hover:border-primary/70 hover:shadow-[0_0_24px_rgba(34,211,238,0.3)]"
-                >
-                  <span className="font-mono text-[11px] uppercase tracking-wider text-primary">
-                    sha256
-                  </span>
-                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
-                    0x{dryRun.digest}
-                  </span>
-                  {copied ? (
-                    <Check className="h-4 w-4 shrink-0 text-status-done" aria-hidden="true" />
-                  ) : (
-                    <Copy
-                      className="h-4 w-4 shrink-0 text-muted-foreground transition-colors group-hover:text-primary"
-                      aria-hidden="true"
-                    />
+              {/* Recorded Decision or Operator Controls */}
+              {decision ? (
+                <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-4 font-mono text-xs">
+                  <p className="text-slate-300">
+                    Decision:{" "}
+                    <span
+                      className={
+                        decision.decision === "approved"
+                          ? "text-emerald-300"
+                          : "text-rose-300"
+                      }
+                    >
+                      {decision.decision.toUpperCase()}
+                    </span>{" "}
+                    by {decision.decidedBy} ({decision.role})
+                  </p>
+                  {decision.note && (
+                    <p className="mt-1 text-slate-400">Note: {decision.note}</p>
                   )}
-                </button>
-              )}
-              {dryRun && (
-                <p className="font-mono text-[11px] text-muted-foreground">
-                  {dryRun.algorithm} · sig 0x{dryRun.signature.slice(0, 24)}… ·
-                  generated {new Date(dryRun.generatedAt).toLocaleTimeString()}
-                </p>
+                </div>
+              ) : (
+                status === "awaiting_approval" && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-[140px_1fr]">
+                    <label className="flex flex-col gap-1 font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                      RBAC Role
+                      <select
+                        value={role}
+                        onChange={(e) => setRole(e.target.value as ActorRole)}
+                        className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-cyan-400/60 focus:outline-none"
+                      >
+                        <option value="operator">operator</option>
+                        <option value="admin">admin</option>
+                        <option value="viewer">viewer (blocked)</option>
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1 font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                      Audit Note (optional)
+                      <input
+                        type="text"
+                        value={note}
+                        onChange={(e) => setNote(e.target.value)}
+                        placeholder="Verified rollback target and blast radius"
+                        className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:border-cyan-400/60 focus:outline-none"
+                      />
+                    </label>
+                  </div>
+                )
               )}
             </div>
 
-            {dryRun && (
-              <section aria-label="Dry-run diff">
-                <h3 className="mb-2 text-sm font-semibold">
-                  Dry-run diff ({dryRun.actions.length} mutating action
-                  {dryRun.actions.length === 1 ? "" : "s"})
-                </h3>
-                <div className="log-scroll overflow-x-auto rounded-lg border border-border bg-obsidian-950/95 p-4 font-mono text-[12.5px] leading-relaxed">
-                  {dryRun.diffText.split("\n").map((line, index) => (
-                    <p
-                      key={index}
-                      className={cn(
-                        "diff-line whitespace-pre",
-                        line.startsWith("+") && "text-status-done",
-                        line.startsWith("-") && "text-status-failed",
-                        line.startsWith("@@") && "text-primary",
-                        !line.startsWith("+") &&
-                          !line.startsWith("-") &&
-                          !line.startsWith("@@") &&
-                          "text-muted-foreground",
-                      )}
-                    >
-                      {line}
-                    </p>
-                  ))}
-                </div>
-                <ul className="mt-3 grid gap-2" aria-label="Mutating actions">
-                  {dryRun.actions.map((action) => (
-                    <li
-                      key={action.actionId}
-                      className="glass-soft flex items-center gap-3 rounded-lg px-3.5 py-2.5"
-                    >
-                      <ShieldAlert
-                        className="h-4 w-4 shrink-0 text-status-awaiting-approval"
-                        aria-hidden="true"
-                      />
-                      <span className="min-w-0 text-sm">
-                        <span className="font-medium">{action.title}</span>
-                        <span className="block font-mono text-[11px] text-muted-foreground">
-                          {action.actionId} · {action.kind}
-                        </span>
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
+            {/* Footer Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 bg-slate-950/90 px-6 py-4">
+              <button
+                type="button"
+                disabled={submitting || !canDecide}
+                onClick={() => void commitDecision("reject")}
+                className="rounded-xl border border-rose-500/35 bg-rose-950/30 px-4 py-2.5 font-mono text-xs font-semibold uppercase tracking-wider text-rose-200 transition hover:border-rose-400/70 hover:bg-rose-950/55 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {submitting ? "Working…" : "Reject Plan"}
+              </button>
 
-            <section
-              aria-label="Operator decision"
-              className="approval-controls grid gap-4 border-t border-border pt-5"
-            >
-              <div className="flex flex-wrap items-center gap-3">
-                <label className="grid gap-1.5">
-                  <span className="text-xs font-medium text-muted-foreground">
-                    Actor
-                  </span>
-                  <input
-                    value={actor}
-                    onChange={(event) => setActor(event.target.value)}
-                    className="h-9 w-36 rounded-md border border-input bg-obsidian-900/80 px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    aria-label="Actor name"
-                  />
-                </label>
-                <div className="grid gap-1.5">
-                  <span className="text-xs font-medium text-muted-foreground">
-                    Role
-                  </span>
-                  <div
-                    role="radiogroup"
-                    aria-label="Operator role"
-                    className="flex gap-1.5"
-                  >
-                    {ROLES.map((option) => (
-                      <button
-                        key={option}
-                        type="button"
-                        role="radio"
-                        aria-checked={role === option}
-                        onClick={() => setRole(option)}
-                        className={cn(
-                          "rounded-full border px-3 py-1.5 text-xs font-medium capitalize transition-all duration-300",
-                          role === option
-                            ? "border-primary/70 bg-primary/15 text-primary shadow-[0_0_16px_rgba(34,211,238,0.3)]"
-                            : "border-border text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        {option}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <p
-                  role="status"
-                  className={cn(
-                    "ml-auto inline-flex items-center gap-1.5 text-xs font-medium",
-                    canDecide ? "text-status-done" : "text-status-awaiting-approval",
-                  )}
-                >
-                  <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                  {canDecide
-                    ? `${role} may approve / reject`
-                    : "viewer is read-only"}
-                </p>
-              </div>
-
-              <label className="grid gap-1.5">
-                <span className="text-xs font-medium text-muted-foreground">
-                  Decision note (recorded immutably)
-                </span>
-                <textarea
-                  value={note}
-                  onChange={(event) => setNote(event.target.value)}
-                  rows={2}
-                  maxLength={2000}
-                  placeholder="Why is this safe to apply — or why not?"
-                  className="w-full resize-y rounded-lg border border-input bg-obsidian-900/80 px-3.5 py-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                />
-              </label>
-
-              {actionError && (
-                <p
-                  role="alert"
-                  className="rounded-lg border border-status-failed/50 bg-status-failed/10 px-3.5 py-2.5 text-sm text-status-failed"
-                >
-                  {actionError}
-                </p>
-              )}
-
-              {alreadyDecided ? (
-                <p
-                  role="status"
-                  className={cn(
-                    "rounded-lg border px-3.5 py-3 text-sm font-medium",
-                    (decidedStatus ?? view.status) === "done"
-                      ? "border-primary/50 bg-primary/10 text-primary"
-                      : "border-status-failed/50 bg-status-failed/10 text-status-failed",
-                  )}
-                >
-                  {view.decision
-                    ? `${view.decision.decision} by ${view.decision.decidedBy} (${view.decision.role}) · decision ${view.decision.decisionId} · immutable`
-                    : `Decision recorded · run ${decidedStatus}`}
-                </p>
-              ) : (
-                <div className="flex gap-3">
-                  <Button
-                    variant="default"
-                    size="lg"
-                    className="flex-1"
-                    disabled={busy !== null || !view.signatureValid}
-                    onClick={() => void decide("approve")}
-                  >
-                    <Check aria-hidden="true" />
-                    {busy === "approve" ? "Approving…" : "Approve & resume"}
-                  </Button>
-                  <Button
-                    variant="destructive"
-                    size="lg"
-                    className="flex-1"
-                    disabled={busy !== null}
-                    onClick={() => void decide("reject")}
-                  >
-                    <BadgeX aria-hidden="true" />
-                    {busy === "reject" ? "Rejecting…" : "Reject & cancel"}
-                  </Button>
-                </div>
-              )}
-              {!view.signatureValid && !alreadyDecided && (
-                <p className="text-xs text-status-failed">
-                  Signature verification failed — approval is disabled. The
-                  backend will refuse this diff with 409.
-                </p>
-              )}
-            </section>
-          </>
-        )}
-      </div>
-    </Sheet>
+              <HoldApproveButton
+                label="Press & Hold to Approve"
+                disabled={!canDecide}
+                loading={submitting}
+                onConfirm={() => commitDecision("approve")}
+              />
+            </div>
+          </motion.aside>
+        </>
+      )}
+    </AnimatePresence>
   );
 }

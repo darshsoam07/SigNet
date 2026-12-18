@@ -1,16 +1,16 @@
 @import "tailwindcss";
 
-/*
- * Signet design tokens.
- * Dark obsidian surfaces, electric cyan / indigo accents, semantic
- * status tokens. Tailwind v4 reads these CSS variables through @theme,
- * and Watermelon UI / shadcn-style components consume the same names
- * (--background, --foreground, --primary, --border, --ring, ...), so
- * registry components drop into components/ui without re-theming.
- */
 :root {
-  --background: #05070d;
-  --foreground: #e6edf7;
+  --bg-void: #030712;
+  --border-hairline: rgba(148, 163, 184, 0.14);
+  --accent-cyan: #22d3ee;
+  --accent-amber: #f59e0b;
+  --accent-emerald: #10b981;
+  --accent-rose: #fb7185;
+
+  /* Theme tokens consumed by StepIndicator, StatusPicker, Sheet, and UI primitives */
+  --background: #030712;
+  --foreground: #f8fafc;
   --card: rgba(13, 18, 32, 0.72);
   --card-foreground: #e6edf7;
   --popover: #0b101e;
@@ -29,8 +29,6 @@
   --input: rgba(148, 184, 255, 0.22);
   --ring: #22d3ee;
   --radius: 0.75rem;
-
-  /* Platform accents */
   --obsidian-950: #05070d;
   --obsidian-900: #090d18;
   --obsidian-800: #0d1322;
@@ -38,8 +36,6 @@
   --electric-cyan: #22d3ee;
   --electric-indigo: #6366f1;
   --electric-violet: #a78bfa;
-
-  /* Semantic run-status tokens (match contracts RunStatus) */
   --status-queued: #94a3b8;
   --status-running: #818cf8;
   --status-awaiting-approval: #f59e0b;
@@ -82,68 +78,156 @@
   --radius-lg: var(--radius);
   --radius-md: calc(var(--radius) - 0.25rem);
   --radius-sm: calc(var(--radius) - 0.5rem);
-  --font-sans: ui-sans-system, system-ui, -apple-system, "Segoe UI", Roboto,
-    Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas,
-    monospace;
 }
 
-* {
-  border-color: var(--border);
+@layer base {
+  html {
+    background-color: var(--bg-void);
+    color: #f8fafc;
+    color-scheme: dark;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: var(--bg-void);
+    background-image:
+      radial-gradient(circle at 50% -10%, rgba(34, 211, 238, 0.11), transparent 48%),
+      radial-gradient(circle at 85% 30%, rgba(56, 189, 248, 0.06), transparent 40%),
+      linear-gradient(to bottom, #030712 0%, #050b18 55%, #020617 100%);
+    overflow-x: clip;
+  }
 }
 
-html {
-  scroll-behavior: smooth;
-}
-
-body {
-  background:
-    radial-gradient(1100px 520px at 85% -10%, rgba(99, 102, 241, 0.22), transparent 60%),
-    radial-gradient(900px 480px at 8% 0%, rgba(34, 211, 238, 0.14), transparent 55%),
-    var(--background);
-  color: var(--foreground);
-  font-family: var(--font-sans);
-  line-height: 1.55;
-  min-height: 100vh;
-}
-
-::selection {
-  background: rgba(34, 211, 238, 0.35);
-}
-
-/* Glassmorphic surface: crisp border, blur, inner top highlight. */
-.glass {
+.obsidian-glass {
+  position: relative;
   background: linear-gradient(
-    160deg,
-    rgba(19, 26, 46, 0.82),
-    rgba(9, 13, 24, 0.78)
+    180deg,
+    rgba(15, 23, 42, 0.78) 0%,
+    rgba(6, 11, 22, 0.88) 100%
   );
-  border: 1px solid var(--border);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border: 1px solid var(--border-hairline);
   box-shadow:
-    inset 0 1px 0 rgba(230, 237, 247, 0.07),
-    0 24px 60px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.09),
+    0 24px 64px -24px rgba(0, 0, 0, 0.78);
 }
 
-.glass-soft {
-  background: rgba(13, 19, 34, 0.55);
-  border: 1px solid var(--border);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+.spotlight-surface {
+  --mx: 50%;
+  --my: 50%;
+  position: relative;
+  overflow: hidden;
 }
 
-/* Faint telemetry grid behind hero/console sections. */
-.telemetry-grid {
-  background-image:
-    linear-gradient(rgba(148, 184, 255, 0.05) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(148, 184, 255, 0.05) 1px, transparent 1px);
-  background-size: 44px 44px;
-  mask-image: radial-gradient(ellipse 90% 80% at 50% 20%, black, transparent);
+.spotlight-surface::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 280ms ease;
+  background: radial-gradient(
+    420px circle at var(--mx) var(--my),
+    rgba(34, 211, 238, 0.14),
+    transparent 65%
+  );
 }
 
-.text-glow-cyan {
-  text-shadow: 0 0 24px rgba(34, 211, 238, 0.45);
+.spotlight-surface:hover::before {
+  opacity: 1;
+}
+
+.radar-stage {
+  perspective: 1200px;
+  transform-style: preserve-3d;
+}
+
+.radar-plane {
+  transform: rotateX(18deg);
+  transform-style: preserve-3d;
+  transition: transform 600ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes caret-pulse {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0.15;
+  }
+}
+
+.terminal-caret {
+  display: inline-block;
+  width: 0.55ch;
+  height: 1.05em;
+  vertical-align: -0.15em;
+  background-color: var(--accent-cyan);
+  box-shadow: 0 0 10px rgba(34, 211, 238, 0.85);
+  animation: caret-pulse 0.9s steps(2, start) infinite;
+}
+
+@property --shimmer-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes amber-shimmer-spin {
+  to {
+    --shimmer-angle: 360deg;
+  }
+}
+
+.badge-amber-shimmer {
+  position: relative;
+  z-index: 0;
+  isolation: isolate;
+  background: rgba(245, 158, 11, 0.12);
+  color: #fcd34d;
+  border: 1px solid transparent;
+}
+
+.badge-amber-shimmer::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  border-radius: inherit;
+  padding: 1px;
+  background: conic-gradient(
+    from var(--shimmer-angle),
+    rgba(245, 158, 11, 0.15) 0deg,
+    rgba(251, 191, 36, 0.95) 65deg,
+    rgba(245, 158, 11, 0.15) 140deg,
+    rgba(245, 158, 11, 0.15) 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: amber-shimmer-spin 2.6s linear infinite;
+}
+
+@keyframes heartbeat-ping {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.85;
+  }
+  70% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
+.heartbeat-ring {
+  animation: heartbeat-ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
 }
 
 @keyframes ring-pulse {
@@ -158,74 +242,33 @@ body {
   }
 }
 
-@keyframes spin-slow {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes dash-flow {
-  to {
-    stroke-dashoffset: -28;
-  }
-}
-
 .animate-ring-pulse {
   animation: ring-pulse 2.6s ease-in-out infinite;
 }
 
-.animate-spin-slow {
-  animation: spin-slow 26s linear infinite;
+@keyframes beam-dash {
+  from {
+    stroke-dashoffset: 240;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
 }
 
-.connector-flow {
-  stroke-dasharray: 5 9;
-  animation: dash-flow 1.6s linear infinite;
-}
-
-/* Pure-CSS layered fallback scene (WebGL unavailable). */
-.css-scene-ring {
-  position: absolute;
-  border-radius: 9999px;
-  border: 1px solid rgba(34, 211, 238, 0.5);
-  box-shadow:
-    0 0 40px rgba(34, 211, 238, 0.18),
-    inset 0 0 40px rgba(99, 102, 241, 0.16);
-  transform: rotateX(64deg) rotateZ(-18deg);
-}
-
-.log-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(34, 211, 238, 0.4) transparent;
-}
-
-.log-scroll::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-.log-scroll::-webkit-scrollbar-thumb {
-  background: rgba(34, 211, 238, 0.35);
-  border-radius: 9999px;
-}
-
-:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
+.animate-beam-dash {
+  stroke-dasharray: 28 212;
+  animation: beam-dash 1.8s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html {
-    scroll-behavior: auto;
-  }
+  .terminal-caret,
+  .badge-amber-shimmer::before,
+  .heartbeat-ring,
   .animate-ring-pulse,
-  .animate-spin-slow,
-  .connector-flow {
-    animation: none;
+  .animate-beam-dash {
+    animation: none !important;
   }
-  *,
-  *::before,
-  *::after {
-    transition-duration: 0.01ms !important;
+  .radar-plane {
+    transform: none;
   }
 }
